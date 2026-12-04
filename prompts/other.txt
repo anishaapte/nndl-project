@@ -1,0 +1,3 @@
+# one prompt per line, copied from the proposal
+a photo of an animal.
+a photo of an object.
