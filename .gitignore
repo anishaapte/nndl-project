@@ -221,3 +221,14 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# project data and outputs (kept on Drive)
+data/
+Released_Data_NNDL_2025/
+runs/
+*.pt
+*.pth
+*.npy
+*.npz
+*.zip
+.DS_Store
