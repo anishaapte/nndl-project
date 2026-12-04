@@ -1,5 +1,11 @@
 """
-Train a ResNet-18 from scratch on the 64x64 bird/dog/reptile images (COMS 4776 project, Person A).
+Train a ResNet-18 on the 64x64 bird/dog/reptile images (COMS 4776 project, Person A).
+
+Three modes, same architecture, so differences come from initialisation and training alone:
+  (default)                       from scratch: 64x64 input, 3x3 stem, no max-pool
+  --pretrained                    ImageNet weights, whole network fine-tuned; images upsampled
+                                  to --img_size (default 224) to match pretraining
+  --pretrained --freeze_backbone  ImageNet weights frozen, only the linear head is trained
 
 The model has a single subclass head. As in the proposal, the superclass probability is the sum
 of its subclasses' probabilities, so the two predictions always agree.
@@ -18,8 +24,10 @@ Data layout (matches Released_Data_NNDL_2025 after unzipping train_images.zip an
   data_dir/train_data.csv           columns: image, superclass_index, subclass_index, description
   data_dir/test_images/0.jpg ...    11,180 images; features are saved for them too
 
-Example:
-  python train_scratch.py --data_dir Released_Data_NNDL_2025 --out_dir runs/scratch_r18 --epochs 100
+Examples:
+  python train_scratch.py --data_dir Released_Data_NNDL_2025 --out_dir runs/r18_scratch --epochs 100
+  python train_scratch.py --data_dir Released_Data_NNDL_2025 --out_dir runs/r18_finetune --pretrained --epochs 30
+  python train_scratch.py --data_dir Released_Data_NNDL_2025 --out_dir runs/r18_linear --pretrained --freeze_backbone --epochs 30
 """
 
 import argparse
@@ -56,7 +64,14 @@ def parse_args():
     p.add_argument("--val_frac", type=float, default=0.15)
     p.add_argument("--epochs", type=int, default=100)
     p.add_argument("--batch_size", type=int, default=128)
-    p.add_argument("--lr", type=float, default=0.1)
+    p.add_argument("--pretrained", action="store_true",
+                   help="Start from ImageNet ResNet-18 weights (standard stem, upsampled input).")
+    p.add_argument("--freeze_backbone", action="store_true",
+                   help="With --pretrained: train only the final linear layer (linear probe).")
+    p.add_argument("--img_size", type=int, default=None,
+                   help="Input size fed to the network. Default: 64 from scratch, 224 pretrained.")
+    p.add_argument("--lr", type=float, default=None,
+                   help="Default: 0.1 from scratch or linear probe, 0.01 for fine-tuning.")
     p.add_argument("--weight_decay", type=float, default=5e-4)
     p.add_argument("--label_smoothing", type=float, default=0.0,
                    help="Keep at 0 for the main run: smoothing caps softmax confidence, "
@@ -64,7 +79,14 @@ def parse_args():
     p.add_argument("--aug", choices=["none", "basic", "strong"], default="strong")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--workers", type=int, default=2)
-    return p.parse_args()
+    args = p.parse_args()
+    if args.freeze_backbone and not args.pretrained:
+        p.error("--freeze_backbone needs --pretrained (a frozen random backbone is meaningless)")
+    if args.img_size is None:
+        args.img_size = 224 if args.pretrained else 64
+    if args.lr is None:
+        args.lr = 0.01 if (args.pretrained and not args.freeze_backbone) else 0.1
+    return args
 
 
 def set_seed(seed):
@@ -91,8 +113,10 @@ class ImageTable(Dataset):
         return self.transform(img), self.labels[i]
 
 
-def make_transforms(aug, mean, std):
-    norm = [transforms.ToTensor(), transforms.Normalize(mean, std)]
+def make_transforms(aug, mean, std, img_size=64):
+    # augment at the native 64x64, then upsample if the network expects larger input
+    resize = [transforms.Resize((img_size, img_size), antialias=True)] if img_size != 64 else []
+    norm = resize + [transforms.ToTensor(), transforms.Normalize(mean, std)]
     if aug == "none":
         train = transforms.Compose(norm)
     elif aug == "basic":
@@ -106,6 +130,9 @@ def make_transforms(aug, mean, std):
         ] + norm + [transforms.RandomErasing(p=0.25)])
     test = transforms.Compose([transforms.Resize((64, 64))] + norm)
     return train, test
+
+
+IMAGENET_MEAN, IMAGENET_STD = [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
 
 
 def channel_stats(df, img_dir, img_col, n=1000, seed=0):
@@ -135,6 +162,33 @@ def resnet18_64(num_classes):
     m.conv1 = nn.Conv2d(3, 64, kernel_size=3, stride=1, padding=1, bias=False)
     m.maxpool = nn.Identity()
     return m
+
+
+def resnet18_imagenet(num_classes):
+    """Standard ResNet-18 with ImageNet weights; only the final layer is replaced."""
+    m = models.resnet18(weights=models.ResNet18_Weights.IMAGENET1K_V1)
+    m.fc = nn.Linear(m.fc.in_features, num_classes)
+    return m
+
+
+def build_model(args, num_classes):
+    if not args.pretrained:
+        return resnet18_64(num_classes)
+    m = resnet18_imagenet(num_classes)
+    if args.freeze_backbone:
+        for name, p in m.named_parameters():
+            p.requires_grad = name.startswith("fc.")
+    return m
+
+
+def set_train_mode(model, freeze_backbone):
+    """train() for the trainable parts; a frozen backbone keeps BatchNorm in eval mode so its
+    ImageNet running statistics are not overwritten."""
+    model.train()
+    if freeze_backbone:
+        for mod in model.modules():
+            if isinstance(mod, nn.BatchNorm2d):
+                mod.eval()
 
 
 def forward_with_features(model, x):
@@ -205,8 +259,13 @@ def main():
     print(f"train={len(train_df)} val={len(val_df)} subclasses={len(sub_ids)} superclasses={n_super}")
 
     # ---- transforms + loaders
-    mean, std = channel_stats(train_df, img_dir, args.img_col, seed=args.seed)
-    train_tf, test_tf = make_transforms(args.aug, mean, std)
+    if args.pretrained:  # pretrained weights expect ImageNet normalisation
+        mean, std = IMAGENET_MEAN, IMAGENET_STD
+    else:
+        mean, std = channel_stats(train_df, img_dir, args.img_col, seed=args.seed)
+    train_tf, test_tf = make_transforms(args.aug, mean, std, args.img_size)
+    mode = ("linear probe" if args.freeze_backbone else "fine-tune") if args.pretrained else "scratch"
+    print(f"mode={mode} img_size={args.img_size} lr={args.lr}")
     kw = dict(num_workers=args.workers, pin_memory=device == "cuda")
     train_loader = DataLoader(ImageTable(train_df, img_dir, args.img_col, train_tf, "target"),
                               batch_size=args.batch_size, shuffle=True, drop_last=True, **kw)
@@ -216,14 +275,15 @@ def main():
     }
 
     # ---- model + optimiser (SGD + cosine with 5-epoch warmup)
-    model = resnet18_64(len(sub_ids)).to(device).to(memory_format=torch.channels_last)
-    decay = [p for n, p in model.named_parameters() if p.ndim > 1]
-    no_decay = [p for n, p in model.named_parameters() if p.ndim <= 1]  # no weight decay on BN/bias
+    model = build_model(args, len(sub_ids)).to(device).to(memory_format=torch.channels_last)
+    trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
+    decay = [p for n, p in trainable if p.ndim > 1]
+    no_decay = [p for n, p in trainable if p.ndim <= 1]  # no weight decay on BN/bias
     opt = torch.optim.SGD([{"params": decay, "weight_decay": args.weight_decay},
                            {"params": no_decay, "weight_decay": 0.0}],
                           lr=args.lr, momentum=0.9, nesterov=True)
     steps = args.epochs * len(train_loader)
-    warm = 5 * len(train_loader)
+    warm = min(5, max(1, args.epochs // 10)) * len(train_loader)
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda s: (s + 1) / warm if s < warm else 0.5 * (1 + math.cos(math.pi * (s - warm) / max(1, steps - warm))))
     scaler = torch.amp.GradScaler(enabled=use_amp)
@@ -231,7 +291,7 @@ def main():
 
     best, history = -1.0, []
     for epoch in range(args.epochs):
-        model.train()
+        set_train_mode(model, args.freeze_backbone)
         t0, tot, n = time.time(), 0.0, 0
         for x, y in train_loader:
             x = x.to(device, non_blocking=True).to(memory_format=torch.channels_last)
@@ -283,4 +343,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
