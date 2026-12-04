@@ -28,6 +28,8 @@ Examples:
   python train_scratch.py --data_dir Released_Data_NNDL_2025 --out_dir runs/r18_scratch --epochs 100
   python train_scratch.py --data_dir Released_Data_NNDL_2025 --out_dir runs/r18_finetune --pretrained --epochs 30
   python train_scratch.py --data_dir Released_Data_NNDL_2025 --out_dir runs/r18_linear --pretrained --freeze_backbone --epochs 30
+  python train_scratch.py --data_dir Released_Data_NNDL_2025 --out_dir runs/r18_lpft --pretrained \
+      --init_from runs/r18_linear/best.pt --epochs 30          # LP-FT: linear probe first, then fine-tune
 """
 
 import argparse
@@ -68,6 +70,9 @@ def parse_args():
                    help="Start from ImageNet ResNet-18 weights (standard stem, upsampled input).")
     p.add_argument("--freeze_backbone", action="store_true",
                    help="With --pretrained: train only the final linear layer (linear probe).")
+    p.add_argument("--init_from", default=None,
+                   help="Start from a saved best.pt (e.g. the linear-probe run) before training. "
+                        "With --pretrained and no --freeze_backbone this gives LP-FT.")
     p.add_argument("--img_size", type=int, default=None,
                    help="Input size fed to the network. Default: 64 from scratch, 224 pretrained.")
     p.add_argument("--lr", type=float, default=None,
@@ -275,7 +280,12 @@ def main():
     }
 
     # ---- model + optimiser (SGD + cosine with 5-epoch warmup)
-    model = build_model(args, len(sub_ids)).to(device).to(memory_format=torch.channels_last)
+    model = build_model(args, len(sub_ids))
+    if args.init_from:  # e.g. LP-FT: start from the trained linear-probe model, then fine-tune everything
+        state = torch.load(args.init_from, map_location="cpu")["model"]
+        model.load_state_dict(state)
+        print(f"initialised from {args.init_from}")
+    model = model.to(device).to(memory_format=torch.channels_last)
     trainable = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
     decay = [p for n, p in trainable if p.ndim > 1]
     no_decay = [p for n, p in trainable if p.ndim <= 1]  # no weight decay on BN/bias
