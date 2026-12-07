@@ -96,7 +96,7 @@ def parse_args():
     p.add_argument("--runs_dir", required=True)
     p.add_argument("--runs", nargs="+", required=True)
     p.add_argument("--out_dir", required=True)
-    p.add_argument("--rounds", type=int, default=3,
+    p.add_argument("--rounds", type=int, default=6,
                    help="Use a multiple of 3 so each superclass is hidden equally often. The first 3 "
                         "rounds are the same whatever --rounds is (same seed).")
     p.add_argument("--rho", type=float, default=0.2, help="Fraction of each known superclass's subclasses hidden per round.")
