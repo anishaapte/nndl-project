@@ -28,6 +28,8 @@ Examples:
   python train_scratch.py --data_dir Released_Data_NNDL_2025 --out_dir runs/r18_scratch --epochs 100
   python train_scratch.py --data_dir Released_Data_NNDL_2025 --out_dir runs/r18_finetune --pretrained --epochs 30
   python train_scratch.py --data_dir Released_Data_NNDL_2025 --out_dir runs/r18_linear --pretrained --freeze_backbone --epochs 30
+  python train_scratch.py --data_dir Released_Data_NNDL_2025 --out_dir runs/r18_scratch_round0 \
+      --rounds_json splits/rounds.json --round 0 --epochs 100   # backbone never sees round 0's hidden classes
   python train_scratch.py --data_dir Released_Data_NNDL_2025 --out_dir runs/r18_lpft --pretrained \
       --init_from runs/r18_linear/best.pt --epochs 30          # LP-FT: linear probe first, then fine-tune
 """
@@ -64,6 +66,10 @@ def parse_args():
                    help="Shared split file (columns: image, split). If omitted, a stratified "
                         "random split is made and saved to out_dir/split.csv.")
     p.add_argument("--val_frac", type=float, default=0.15)
+    p.add_argument("--rounds_json", default=None,
+                   help="Hidden-class rounds from make_rounds.py. With --round r, training leaves out every "
+                        "subclass hidden in round r (features are still saved for all images, same row order).")
+    p.add_argument("--round", type=int, default=None)
     p.add_argument("--epochs", type=int, default=100)
     p.add_argument("--batch_size", type=int, default=128)
     p.add_argument("--pretrained", action="store_true",
@@ -222,7 +228,8 @@ def accuracies(logits, sub_targets, super_targets, col_to_super, n_super):
     """Subclass acc (seen subclasses only) and superclass acc via summed subclass probabilities."""
     probs = logits.softmax(1)
     super_probs = torch.zeros(len(probs), n_super).index_add_(1, col_to_super, probs)
-    super_acc = (super_probs.argmax(1) == super_targets).float().mean().item()
+    known = super_targets >= 0
+    super_acc = (super_probs[known].argmax(1) == super_targets[known]).float().mean().item()
     seen = sub_targets >= 0
     sub_acc = (probs[seen].argmax(1) == sub_targets[seen]).float().mean().item() if seen.any() else float("nan")
     return sub_acc, super_acc
@@ -250,29 +257,42 @@ def main():
     train_df = df[df.split == "train"].reset_index(drop=True)
     val_df = df[df.split != "train"].reset_index(drop=True)
 
-    # ---- label maps: output columns cover only subclasses seen in train
-    sub_ids = sorted(train_df[args.sub_col].unique().tolist())
+    # ---- hidden-class round: the backbone never trains on these subclasses
+    hidden = set()
+    if args.rounds_json is not None:
+        if args.round is None:
+            raise SystemExit("--rounds_json needs --round")
+        rnd = json.load(open(args.rounds_json))["rounds"][args.round]
+        hidden = set(int(s) for s in rnd["hidden_subclasses"])
+        print(f"round {args.round}: hiding superclass {rnd['hidden_superclass']} and "
+              f"{len(hidden)} subclasses in total")
+    fit_df = train_df[~train_df[args.sub_col].isin(hidden)].reset_index(drop=True)  # rows used for training
+
+    # ---- label maps: output columns cover only subclasses the model trains on
+    sub_ids = sorted(fit_df[args.sub_col].unique().tolist())
     sub_to_col = {s: i for i, s in enumerate(sub_ids)}
-    sub_to_super = train_df.groupby(args.sub_col)[args.super_col].first().to_dict()
+    sub_to_super = fit_df.groupby(args.sub_col)[args.super_col].first().to_dict()
     n_super = int(df[args.super_col].max()) + 1
     col_to_super = torch.tensor([sub_to_super[s] for s in sub_ids], dtype=torch.long)
-    for d in (train_df, val_df):
-        d["target"] = d[args.sub_col].map(sub_to_col).fillna(-1).astype(int)  # -1 = subclass held out of train
+    for d in (fit_df, train_df, val_df):
+        d["target"] = d[args.sub_col].map(sub_to_col).fillna(-1).astype(int)  # -1 = not trained on
     with open(os.path.join(args.out_dir, "label_maps.json"), "w") as f:
         json.dump({"subclass_ids_by_column": sub_ids,
-                   "subclass_to_superclass": {int(k): int(v) for k, v in sub_to_super.items()}}, f, indent=1)
-    print(f"train={len(train_df)} val={len(val_df)} subclasses={len(sub_ids)} superclasses={n_super}")
+                   "subclass_to_superclass": {int(k): int(v) for k, v in sub_to_super.items()},
+                   "round": args.round, "hidden_subclasses": sorted(hidden)}, f, indent=1)
+    print(f"train={len(train_df)} (training on {len(fit_df)}) val={len(val_df)} "
+          f"subclasses={len(sub_ids)} superclasses={n_super}")
 
     # ---- transforms + loaders
     if args.pretrained:  # pretrained weights expect ImageNet normalisation
         mean, std = IMAGENET_MEAN, IMAGENET_STD
     else:
-        mean, std = channel_stats(train_df, img_dir, args.img_col, seed=args.seed)
+        mean, std = channel_stats(fit_df, img_dir, args.img_col, seed=args.seed)
     train_tf, test_tf = make_transforms(args.aug, mean, std, args.img_size)
     mode = ("linear probe" if args.freeze_backbone else "fine-tune") if args.pretrained else "scratch"
     print(f"mode={mode} img_size={args.img_size} lr={args.lr}")
     kw = dict(num_workers=args.workers, pin_memory=device == "cuda")
-    train_loader = DataLoader(ImageTable(train_df, img_dir, args.img_col, train_tf, "target"),
+    train_loader = DataLoader(ImageTable(fit_df, img_dir, args.img_col, train_tf, "target"),
                               batch_size=args.batch_size, shuffle=True, drop_last=True, **kw)
     eval_loaders = {
         "train": DataLoader(ImageTable(train_df, img_dir, args.img_col, test_tf, "target"), batch_size=256, **kw),
@@ -297,7 +317,8 @@ def main():
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda s: (s + 1) / warm if s < warm else 0.5 * (1 + math.cos(math.pi * (s - warm) / max(1, steps - warm))))
     scaler = torch.amp.GradScaler(enabled=use_amp)
-    super_targets_val = torch.tensor(val_df[args.super_col].values)
+    known_supers = set(sub_to_super.values())  # superclass accuracy only over superclasses still trained on
+    super_targets_val = torch.tensor([s if s in known_supers else -1 for s in val_df[args.super_col].values])
 
     best, history = -1.0, []
     for epoch in range(args.epochs):
