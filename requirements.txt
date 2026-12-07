@@ -5,3 +5,4 @@ pandas
 pillow
 transformers
 scikit-learn
+matplotlib
