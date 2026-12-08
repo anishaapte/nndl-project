@@ -94,7 +94,9 @@ def parse_args():
     p.add_argument("--data_dir", required=True)
     p.add_argument("--split_csv", required=True)
     p.add_argument("--runs_dir", required=True)
-    p.add_argument("--runs", nargs="+", required=True)
+    p.add_argument("--runs", nargs="+", default=[])
+    p.add_argument("--write_rounds_only", action="store_true",
+                   help="Only write rounds.json and round_splits/ (for retraining backbones per round), then stop.")
     p.add_argument("--out_dir", required=True)
     p.add_argument("--rounds", type=int, default=6,
                    help="Use a multiple of 3 so each superclass is hidden equally often. The first 3 "
@@ -317,6 +319,11 @@ def main():
     rounds = make_rounds(a, tr, va, supers, subs_by_super)
     for rd in rounds:
         print(f"  round {rd['round']}: hide superclass {rd['hidden_superclass']} + subclasses {rd['hidden_subclasses']}")
+    if a.write_rounds_only:
+        print(f"Wrote rounds.json and round_splits/ in {a.out_dir}")
+        return
+    if not a.runs:
+        raise SystemExit("--runs is required (unless --write_rounds_only)")
 
     results, round_rows, calib, state = [], [], {}, {}
     for run in a.runs:
