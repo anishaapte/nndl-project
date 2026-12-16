@@ -25,7 +25,12 @@ scripts/
   gate_rounds.py        semantic-gate comparison on superclass and subclass-only rounds (Section 6)
   fig_pipeline.py       Figure 1
   fig_leak.py           Figure 2 (reads the novelty results before and after per-round re-training)
-nndl_final.ipynb        one Colab notebook that runs every step below in order
+nndl_final.ipynb        one Colab notebook that runs every step below in order (saved with outputs)
+logs/
+  nndl_runs_training_log.ipynb   original ResNet training and per-round re-training output
+  nndl_novelty_log.ipynb         original novelty runs and Version 1 predictions
+  training_summary.csv           every run: epochs, best epoch, validation accuracy, feature shapes
+  history/                       per-epoch loss and accuracy for each ResNet run
 splits/
   split.csv             train/val split used everywhere (stratified 85/15 by subclass, seed 0)
   rounds.json           hidden classes for the 6 calibration rounds
@@ -63,6 +68,10 @@ into its output folder, in the row order of `splits/split.csv`.
 feature extraction) are skipped when their outputs already exist; set `RETRAIN = True` to redo them. The cheap
 steps (novelty evaluation, Versions 1/3/4, gate comparison, figures) always rerun and write to `$RUNS/final/`.
 The last cell checks that the regenerated predictions match our submitted files.
+
+Training output for the skipped steps is in `logs/` (`nndl_runs_training_log.ipynb` for the ResNet training,
+`nndl_novelty_log.ipynb` for the original novelty runs and Version 1 predictions, `training_summary.csv` and
+`history/` for per-run and per-epoch results). `nndl_final.ipynb` reproduces all results.
 
 The same steps as shell commands:
 
