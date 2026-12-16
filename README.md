@@ -22,8 +22,10 @@ scripts/
   round_metrics.py      competition metrics on the hidden-class rounds (Table 3)
   version3.py           Version 3: DINOv2 + CLIP features, class-balanced probe, strict superclass threshold
   version4.py           Version 4 (final): Version 3 + CLIP ViT-L/14 semantic gate on the novel-superclass decision
+  gate_rounds.py        semantic-gate comparison on superclass and subclass-only rounds (Section 6)
   fig_pipeline.py       Figure 1
-  fig_leak.py           Figure 2
+  fig_leak.py           Figure 2 (reads the novelty results before and after per-round re-training)
+nndl_final.ipynb        one Colab notebook that runs every step below in order
 splits/
   split.csv             train/val split used everywhere (stratified 85/15 by subclass, seed 0)
   rounds.json           hidden classes for the 6 calibration rounds
@@ -56,6 +58,13 @@ Every script writes `{train,val,test}_features.npy`, `{train,val,test}_index.csv
 into its output folder, in the row order of `splits/split.csv`.
 
 ## Reproducing the results
+
+**Easiest:** open `nndl_final.ipynb` in Colab (T4 GPU) and run all cells. Expensive steps (ResNet training,
+feature extraction) are skipped when their outputs already exist; set `RETRAIN = True` to redo them. The cheap
+steps (novelty evaluation, Versions 1/3/4, gate comparison, figures) always rerun and write to `$RUNS/final/`.
+The last cell checks that the regenerated predictions match our submitted files.
+
+The same steps as shell commands:
 
 ### 1. Near-duplicate check (Section 4)
 
@@ -107,6 +116,16 @@ python src/novelty.py $S --runs_dir $RUNS --out_dir $RUNS/novelty --rounds 6 \
 
 Writes `results.csv` (means over rounds), `rounds.csv` (each round) and `calibration.json`.
 
+### 5b. Leaky evaluation (Figure 2, "before")
+
+The same evaluation for the two retrained ResNets, but on their shared features only (a runs folder without
+the `_round<r>` folders), which is what we did before fixing the leak:
+
+```bash
+mkdir -p runs_leaky && ln -s $RUNS/r18_scratch runs_leaky/ && ln -s $RUNS/r18_finetune runs_leaky/
+python src/novelty.py $S --runs_dir runs_leaky --out_dir $RUNS/novelty_leaky --rounds 6 --runs r18_scratch r18_finetune
+```
+
 ### 6. Competition metrics on the rounds (Table 3)
 
 ```bash
@@ -141,11 +160,22 @@ python scripts/version4.py . $RUNS/clip_l14 $RUNS/submission_v3 --data_dir $DATA
 Run Version 3 first. Writes `submission_v4_semantic.csv` into `$RUNS/submission_v3/`. Subclass labels are
 the same as Version 3; only the novel-superclass decision changes.
 
-### 10. Figures
+### 10. Semantic-gate comparison on the rounds (Section 6)
 
 ```bash
-python scripts/fig_pipeline.py   # Figure 1 -> fig_pipeline.pdf
-python scripts/fig_leak.py       # Figure 2 -> fig_leak.pdf
+python scripts/gate_rounds.py . $DATA $RUNS/dinov2_b14 $RUNS/clip_b32 $RUNS/clip_l14 $RUNS/gate_rounds.csv
+```
+
+Compares kNN alone (Version 3) with kNN AND the semantic gate (CLIP B/32 or L/14, at 95/90/85% recall of hidden
+superclasses) on the 6 superclass rounds and on 6 subclass-only rounds (20% of each superclass's subclasses
+hidden, all three superclasses known, seed 1). Reports known images flagged, novel superclasses caught and
+unfamiliar breeds flagged.
+
+### 11. Figures
+
+```bash
+python scripts/fig_pipeline.py                                                   # Figure 1 -> fig_pipeline.pdf
+python scripts/fig_leak.py $RUNS/novelty/results.csv $RUNS/novelty_leaky/results.csv   # Figure 2 -> fig_leak.pdf
 ```
 
 ## Full training settings
@@ -196,4 +226,5 @@ layer norm), from Hugging Face. Images resized from
 | Novel subclass (Versions 3, 4) | energy of the linear head, 1-d logistic regression on the rounds, threshold 0.5 |
 | Novel superclass (Version 3) | kNN (k = 5) on the joined features; threshold = value at which 0.5% of known validation images are flagged in the rounds |
 | Novel superclass (Version 4) | Version 3's kNN rule AND a CLIP ViT-L/14 semantic gate: −max cosine to each known superclass, where a superclass is the normalised mean of its subclass-name embeddings; threshold = value that keeps 95% recall of hidden superclasses in the rounds |
+| Subclass-only rounds (Section 6 only) | 6 rounds, 20% of each superclass's subclasses hidden, all 3 superclasses known, seed 1 |
 | Test-set information used | none: every threshold is set on the hidden-class rounds |
