@@ -1,4 +1,4 @@
-# Bird, Dog, or Reptile? Hierarchical Image Classification
+# Bird, Dog, or Reptile? Hierarchical Image Classification - Team 8
 
 COMS 4776 (Neural Networks & Deep Learning), Columbia University, Fall 2026 — final project.
 Anisha Apte and Aadhi Aravind.
