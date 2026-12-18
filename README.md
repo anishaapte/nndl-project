@@ -8,6 +8,10 @@ images from **novel subclasses** and a **novel superclass** as "novel". One pipe
 feature extractor: features → linear classifier → novelty scores → thresholds set by hiding known
 classes. See the report for details.
 
+**Version names.** The report calls our three leaderboard submissions Versions 1, 2 and 3. On the leaderboard
+they are v1, v3 and v4, and the scripts keep those names: `version3.py` makes the report's Version 2 and
+`version4.py` makes Version 3 (an internal variant took the name v2 and was never submitted).
+
 ## Repository layout
 
 ```
@@ -20,8 +24,8 @@ src/
   check_duplicates.py   near-duplicate check between training and validation images
 scripts/
   round_metrics.py      competition metrics on the hidden-class rounds (Table 3)
-  version3.py           Version 3: DINOv2 + CLIP features, class-balanced probe, strict superclass threshold
-  version4.py           Version 4 (final): Version 3 + CLIP ViT-L/14 semantic gate on the novel-superclass decision
+  version3.py           report's Version 2 (leaderboard v3): DINOv2 + CLIP features, class-balanced probe, strict superclass threshold
+  version4.py           report's Version 3 (leaderboard v4, final): Version 2 + CLIP ViT-L/14 semantic gate on the novel-superclass decision
   gate_rounds.py        semantic-gate comparison on superclass and subclass-only rounds (Section 6)
   fig_pipeline.py       Figure 1
   fig_leak.py           Figure 2 (reads the novelty results before and after per-round re-training)
@@ -66,7 +70,7 @@ into its output folder, in the row order of `splits/split.csv`.
 
 **Easiest:** open `nndl_final.ipynb` in Colab (T4 GPU) and run all cells. Expensive steps (ResNet training,
 feature extraction) are skipped when their outputs already exist; set `RETRAIN = True` to redo them. The cheap
-steps (novelty evaluation, Versions 1/3/4, gate comparison, figures) always rerun and write to `$RUNS/final/`.
+steps (novelty evaluation, Versions 1–3, gate comparison, figures) always rerun and write to `$RUNS/final/`.
 The last cell checks that the regenerated predictions match our submitted files.
 
 Training output for the skipped steps is in `logs/` (`nndl_runs_training_log.ipynb` for the ResNet training,
@@ -103,17 +107,27 @@ for r in 0 1 2 3 4 5; do
          --out_dir $RUNS/r18_scratch_round$r --epochs 100
   python src/train_scratch.py $S --rounds_json splits/rounds.json --round $r \
          --out_dir $RUNS/r18_finetune_round$r --pretrained --epochs 30
+  python src/train_scratch.py $S --rounds_json splits/rounds.json --round $r \
+         --out_dir $RUNS/r18_scratch_augbasic_round$r --aug basic --epochs 100
+  python src/train_scratch.py $S --rounds_json splits/rounds.json --round $r \
+         --out_dir $RUNS/r18_scratch_augnone_round$r --aug none --epochs 100
+  # LP-FT: a linear probe without this round's hidden classes, then fine-tuning from it
+  python src/train_scratch.py $S --rounds_json splits/rounds.json --round $r \
+         --out_dir $RUNS/lp_for_lpft_round$r --pretrained --freeze_backbone --epochs 30
+  python src/train_scratch.py $S --rounds_json splits/rounds.json --round $r \
+         --out_dir $RUNS/r18_lpft_round$r --pretrained --init_from $RUNS/lp_for_lpft_round$r/best.pt --epochs 30
 done
 ```
 
-`novelty.py` uses `$RUNS/<run>_round<r>/` automatically when it exists.
+All five ResNets trained on our labels are retrained in every round (the frozen ImageNet ResNet does not need
+it). `novelty.py` uses `$RUNS/<run>_round<r>/` automatically when it exists.
 
 ### 4. CLIP and DINOv2 features
 
 ```bash
 python src/extract_features.py $S --model clip_b32   --other_prompts prompts/other.txt --out_dir $RUNS/clip_b32
 python src/extract_features.py $S --model dinov2_b14 --out_dir $RUNS/dinov2_b14
-python src/extract_features.py $S --model clip_l14   --other_prompts prompts/other.txt --out_dir $RUNS/clip_l14   # for Version 4
+python src/extract_features.py $S --model clip_l14   --other_prompts prompts/other.txt --out_dir $RUNS/clip_l14   # for Version 3
 ```
 
 ### 5. Novelty evaluation (Tables 1 and 2)
@@ -127,12 +141,13 @@ Writes `results.csv` (means over rounds), `rounds.csv` (each round) and `calibra
 
 ### 5b. Leaky evaluation (Figure 2, "before")
 
-The same evaluation for the two retrained ResNets, but on their shared features only (a runs folder without
+The same evaluation for the five retrained ResNets, but on their shared features only (a runs folder without
 the `_round<r>` folders), which is what we did before fixing the leak:
 
 ```bash
-mkdir -p runs_leaky && ln -s $RUNS/r18_scratch runs_leaky/ && ln -s $RUNS/r18_finetune runs_leaky/
-python src/novelty.py $S --runs_dir runs_leaky --out_dir $RUNS/novelty_leaky --rounds 6 --runs r18_scratch r18_finetune
+R18="r18_scratch r18_finetune r18_lpft r18_scratch_augbasic r18_scratch_augnone"
+mkdir -p runs_leaky && for n in $R18; do ln -s $RUNS/$n runs_leaky/; done
+python src/novelty.py $S --runs_dir runs_leaky --out_dir $RUNS/novelty_leaky --rounds 6 --runs $R18
 ```
 
 ### 6. Competition metrics on the rounds (Table 3)
@@ -150,7 +165,7 @@ python src/novelty.py $S --runs_dir $RUNS --runs dinov2_b14 --out_dir $RUNS/subm
 
 Writes `submission.csv` (labels) and `submission_probs.csv` (probabilities for the cross-entropy metrics).
 
-### 8. Version 3 test predictions
+### 8. Version 2 test predictions (leaderboard v3)
 
 ```bash
 python scripts/version3.py . $RUNS/dinov2_b14 $RUNS/clip_b32 $RUNS/submission_v3 --data_dir $DATA
@@ -158,16 +173,16 @@ python scripts/version3.py . $RUNS/dinov2_b14 $RUNS/clip_b32 $RUNS/submission_v3
 
 Prints a leave-one-round-out comparison of energy, kNN and energy+kNN for the novel-subclass decision, the
 strict superclass threshold, and writes `submission_v3.csv`, `calibration_v3.json` and
-`v3_super_known_argmax.npy` (needed by Version 4).
+`v3_super_known_argmax.npy` (needed by `version4.py`).
 
-### 9. Version 4 test predictions (final model)
+### 9. Version 3 test predictions (final model, leaderboard v4)
 
 ```bash
 python scripts/version4.py . $RUNS/clip_l14 $RUNS/submission_v3 --data_dir $DATA --gate semantic --catch 0.95
 ```
 
-Run Version 3 first. Writes `submission_v4_semantic.csv` into `$RUNS/submission_v3/`. Subclass labels are
-the same as Version 3; only the novel-superclass decision changes.
+Run `version3.py` first. Writes `submission_v4_semantic.csv` into `$RUNS/submission_v3/`. Subclass labels are
+the same as Version 2; only the novel-superclass decision changes.
 
 ### 10. Semantic-gate comparison on the rounds (Section 6)
 
@@ -175,7 +190,7 @@ the same as Version 3; only the novel-superclass decision changes.
 python scripts/gate_rounds.py . $DATA $RUNS/dinov2_b14 $RUNS/clip_b32 $RUNS/clip_l14 $RUNS/gate_rounds.csv
 ```
 
-Compares kNN alone (Version 3) with kNN AND the semantic gate (CLIP B/32 or L/14, at 95/90/85% recall of hidden
+Compares kNN alone (Version 2) with kNN AND the semantic gate (CLIP B/32 or L/14, at 95/90/85% recall of hidden
 superclasses) on the 6 superclass rounds and on 6 subclass-only rounds (20% of each superclass's subclasses
 hidden, all three superclasses known, seed 1). Reports known images flagged, novel superclasses caught and
 unfamiliar breeds flagged.
@@ -226,14 +241,14 @@ layer norm), from Hugging Face. Images resized from
 | Subclass level | only images of known superclasses (hidden subclasses vs seen) |
 | Probability floor | 1e-4, then renormalised |
 
-**Versions 3 and 4 (`scripts/version3.py`, `scripts/version4.py`)**
+**Versions 2 and 3 (`scripts/version3.py`, `scripts/version4.py`)**
 
 | Setting | Value |
 |---|---|
-| Features (Version 3) | DINOv2 ViT-B/14 and CLIP ViT-B/32, each L2-normalised, then concatenated |
-| Linear head (Version 3) | as above, with class-balanced cross-entropy (weight 1 / class count) |
-| Novel subclass (Versions 3, 4) | energy of the linear head, 1-d logistic regression on the rounds, threshold 0.5 |
-| Novel superclass (Version 3) | kNN (k = 5) on the joined features; threshold = value at which 0.5% of known validation images are flagged in the rounds |
-| Novel superclass (Version 4) | Version 3's kNN rule AND a CLIP ViT-L/14 semantic gate: −max cosine to each known superclass, where a superclass is the normalised mean of its subclass-name embeddings; threshold = value that keeps 95% recall of hidden superclasses in the rounds |
+| Features (Version 2) | DINOv2 ViT-B/14 and CLIP ViT-B/32, each L2-normalised, then concatenated |
+| Linear head (Version 2) | as above, with class-balanced cross-entropy (weight 1 / class count) |
+| Novel subclass (Versions 2, 3) | energy of the linear head, 1-d logistic regression on the rounds, threshold 0.5 |
+| Novel superclass (Version 2) | kNN (k = 5) on the joined features; threshold = value at which 0.5% of known validation images are flagged in the rounds |
+| Novel superclass (Version 3) | Version 2's kNN rule AND a CLIP ViT-L/14 semantic gate: −max cosine to each known superclass, where a superclass is the normalised mean of its subclass-name embeddings; threshold = value that keeps 95% recall of hidden superclasses in the rounds |
 | Subclass-only rounds (Section 6 only) | 6 rounds, 20% of each superclass's subclasses hidden, all 3 superclasses known, seed 1 |
 | Test-set information used | none: every threshold is set on the hidden-class rounds |
