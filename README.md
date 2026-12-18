@@ -31,7 +31,8 @@ scripts/
   fig_leak.py           Figure 2 (reads the novelty results before and after per-round re-training)
 nndl_final.ipynb        one Colab notebook that runs every step below in order (saved with outputs)
 logs/
-  nndl_runs_training_log.ipynb   original ResNet training and per-round re-training output
+  nndl_runs_training_log.ipynb   original ResNet training and per-round re-training of the scratch and
+                                 fine-tuned ResNets (the other three are in nndl_final.ipynb, step 3b)
   nndl_novelty_log.ipynb         original novelty runs and Version 1 predictions
   training_summary.csv           every run: epochs, best epoch, validation accuracy, feature shapes
   history/                       per-epoch loss and accuracy for each ResNet run
